@@ -348,12 +348,20 @@ export function defendPass(a: {
   if (answered.size > 400) answered.clear();
 
   const world: Record<string, Village> = { ...a.villages };
+  const inFlight = new Set(a.commands.map((c) => c.id)); // marches already on the road
   const put2 = (v: Village) => {
     out.villages[v.id] = v;
     world[v.id] = v;
   };
   const mine = new Map<string, Village[]>();
-  for (const b of BOTS) mine.set(b.name, botVillages(b, world, now));
+  const byOwner = new Map<string, Village[]>();
+  for (const v of Object.values(world)) {
+    if (!v.owner || v.owner === PLAYER) continue;
+    const list = byOwner.get(v.owner);
+    if (list) list.push(v);
+    else byOwner.set(v.owner, [v]);
+  }
+  for (const b of BOTS) mine.set(b.name, byOwner.get(b.name) ?? []);
   const hostile = a.commands.filter(
     (x) => x.arriveAt > now && HOSTILE.includes(x.kind),
   );
@@ -397,6 +405,7 @@ export function defendPass(a: {
       if (total(give) < 5) continue;
       const ms = travelMs([s.x, s.y], [cur.x, cur.y], give);
       if (ms > budget) continue;
+      if (inFlight.has(`sup-${atk.id}-${s.id}`)) continue; // this reinforcement is already on its way
       for (const u of UNIT_IDS) s.units[u] -= give[u];
       put2(s);
       out.commands.push({

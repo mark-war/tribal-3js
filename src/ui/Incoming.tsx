@@ -36,19 +36,20 @@ export default function Incoming({
   const scouts = commands
     .filter(
       (c) =>
-        c.kind === "scout" &&
+        // c.kind === "scout" &&
         !!c.clan && // bot / rival scouts only
         villages[c.toId]?.owner === PLAYER &&
         c.arriveAt > now,
     )
     .sort((a, b) => a.arriveAt - b.arriveAt);
 
-  if (!raids.length && !scouts.length) return null;
+  // if (!raids.length && !scouts.length) return null;
+  if (!raids.length) return null;
 
   return (
     <div className="panel incoming">
       {/* One-liner scout notices */}
-      {scouts.length > 0 && (
+      {/* {scouts.length > 0 && (
         <div className="incoming-scouts">
           {scouts.map((c) => {
             const target = villages[c.toId];
@@ -70,7 +71,7 @@ export default function Incoming({
             );
           })}
         </div>
-      )}
+      )} */}
       {raids.length > 0 && (
         <>
           <b>⚠ Incoming attacks ({raids.length})</b>

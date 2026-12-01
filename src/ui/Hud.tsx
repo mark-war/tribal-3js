@@ -859,28 +859,43 @@ export default function Hud() {
                 <b>Training</b>
               </>
             )}
-            {v.recruitQueue.map((j, i) => (
-              <div key={i}>
-                {j.count}× {UNITS[j.unit].name}{" "}
-                <small>({fmt(j.finishesAt - Date.now())})</small>
-                {i === v.recruitQueue.length - 1 && (
-                  <button
-                    title="Cancel this training and get the resources back"
-                    style={{ marginLeft: 6 }}
-                    onClick={() => cancelRecruit(i)}
-                  >
-                    ✕
-                  </button>
-                )}
-                <div className="bar">
-                  <i
-                    style={{
-                      width: `${pct(j.finishesAt, recruitTimeMs(j.unit, v.buildings[UNITS[j.unit].trainedAt]) * j.count)}%`,
-                    }}
-                  />
+            {/* every training building has its own queue (Barracks, Stable, Workshop, ...): they run side by side */}
+            {[
+              ...new Set(v.recruitQueue.map((j) => UNITS[j.unit].trainedAt)),
+            ].map((bid) => {
+              const jobs = v.recruitQueue
+                .map((j, i) => ({ j, i }))
+                .filter(({ j }) => UNITS[j.unit].trainedAt === bid);
+              return (
+                <div key={bid}>
+                  <small>
+                    <b>{BUILDINGS[bid].name}</b>
+                  </small>
+                  {jobs.map(({ j, i }, k) => (
+                    <div key={i}>
+                      {j.count}× {UNITS[j.unit].name}{" "}
+                      <small>({fmt(j.finishesAt - Date.now())})</small>
+                      {k === jobs.length - 1 && (
+                        <button
+                          title="Cancel this training and get the resources back"
+                          style={{ marginLeft: 6 }}
+                          onClick={() => cancelRecruit(i)}
+                        >
+                          ✕
+                        </button>
+                      )}
+                      <div className="bar">
+                        <i
+                          style={{
+                            width: `${pct(j.finishesAt, recruitTimeMs(j.unit, v.buildings[bid]) * j.count)}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  ))}
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </>
         )}
       </div>

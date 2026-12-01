@@ -426,7 +426,9 @@ function quickScout(
   s.units.scout -= r.lost;
   t.units.scout = Math.max(0, t.units.scout - r.defenderLost);
   out.changed[s.id] = s;
-  out.changed[t.id] = t;
+  // Only a village whose scouts really died is stored. Storing every village a bot looks at made the save, and every loop over
+  // the villages, grow with each look (that is a big part of the lag).
+  if (r.defenderLost > 0) out.changed[t.id] = t;
   const readyAt =
     ctx.now +
     2 * travelMs([s.x, s.y], [t.x, t.y], { ...emptyUnits(), scout: n });
@@ -570,7 +572,6 @@ function oneAction(
     ).length;
     const bestOf = (list: Option[]) =>
       list.length ? list.reduce((b, o) => (o.score > b.score ? o : b)) : null;
-    const others = bestOf(unknown.filter((o) => o.kind !== "player")); // barbarians and other bots
     const you =
       flying < 2 + A.launches // never flood the map with scouts
         ? bestOf(unknown.filter((o) => o.kind === "player"))
@@ -597,22 +598,34 @@ function oneAction(
         : settle(normalizeVillage(out.changed[best.id] ?? best), ctx.now);
     };
     if (LOOKED.size > 20000) LOOKED.clear();
-    // It looks at BOTH in one turn. A bot that was after you used to spend every turn scouting your villages (their score is
-    // multiplied) and never got to look at a single barbarian village, so it never conquered one.
-    const fromO = others ? scoutFrom(others.target) : null;
-    if (others && fromO) {
-      quickScout(bot, fromO, others.target, countFor(others), ctx, out);
-      LOOKED.set(lookKey(bot.id, others.id), ctx.now);
+    // Looking at a barbarian village or another bot is settled on the spot and costs a couple of scouts, so a bot looks at SEVERAL
+    // targets in one turn: the best three barbarian villages and the best three bot villages. It used to look at one per turn,
+    // which with over a hundred villages in reach (and reports that go stale after 12 game hours) never got anywhere, and the
+    // nearby bot villages, which score higher, always came before the barbarians.
+    const quiet = unknown
+      .filter((o) => o.kind !== "player")
+      .sort((x, y) => y.score - x.score);
+    const looks = [
+      ...quiet.filter((o) => o.kind === "barbarian").slice(0, 1 + A.launches), // 2, 2, 3 or 4 by how bold the bots are
+      ...quiet.filter((o) => o.kind === "bot").slice(0, A.launches), // 1, 1, 2 or 3
+    ];
+    let first: Option | null = null;
+    for (const o of looks) {
+      const from = scoutFrom(o.target);
+      if (!from) break; // no village of this bot has scouts to spare
+      quickScout(bot, from, o.target, countFor(o), ctx, out);
+      LOOKED.set(lookKey(bot.id, o.id), ctx.now);
+      first = first ?? o;
     }
+    // and one real mission at YOU when it is after you: you see these coming and can fight them
     const fromY = you ? scoutFrom(you.target) : null;
     if (you && fromY) {
-      sendScouts(lc, bot, fromY, you.target, countFor(you)); // you see these coming and can fight them
+      sendScouts(lc, bot, fromY, you.target, countFor(you));
       LOOKED.set(lookKey(bot.id, you.id), ctx.now);
     }
-    const didOthers = !!(others && fromO);
-    if (!didOthers && !(you && fromY)) return null; // no village of this bot has scouts to spare
+    if (!first && !(you && fromY)) return null;
     out.scouted = true;
-    return finish((didOthers ? others : you)!.id);
+    return finish((first ?? you)!.id);
   }
 
   const advised = ctx.advice

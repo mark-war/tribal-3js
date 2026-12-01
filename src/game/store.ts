@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { persist } from "zustand/middleware";
 import { DEFAULT_PRESETS } from "./presets";
 import { NIGHT, isNightAt, moraleFor, pointsOf } from "./core/modifiers";
 import { locatePaladin } from "./core/paladin";
@@ -71,6 +71,7 @@ import {
   type Rally,
   type RallyTimerKey,
 } from "./core/rally";
+import { idbStorage } from "./idbStorage";
 
 /** How long a rally waits before its combined army leaves, by the timer the panel offers (real time, not game time). */
 const RALLY_TIMER_MS: Record<string, number> = {
@@ -111,42 +112,9 @@ import type {
 
 export const SAVE_KEY = "tribal-3js-save";
 
-/**
- * localStorage, but writing at most every 1.5 s. With 100 bots the save is big and the game changes it several times a
- * second, so saving on every change would waste time; the last state is also written when the page closes.
- */
-const lazyStorage = (() => {
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  let pending: [string, string] | null = null;
-  const has = () => typeof localStorage !== "undefined";
-  const flush = () => {
-    if (pending && has()) {
-      try {
-        localStorage.setItem(pending[0], pending[1]);
-      } catch {
-        /* storage full or blocked */
-      }
-    }
-    pending = null;
-    timer = null;
-  };
-  if (typeof window !== "undefined")
-    window.addEventListener("beforeunload", flush);
-  return {
-    getItem: (k: string) => (has() ? localStorage.getItem(k) : null),
-    removeItem: (k: string) => {
-      pending = null;
-      if (has()) localStorage.removeItem(k);
-    },
-    setItem: (k: string, v: string) => {
-      pending = [k, v];
-      if (!timer) timer = setTimeout(flush, 1500);
-    },
-  };
-})();
 const SAVE_VERSION = 12;
 /** true = if your whole army dies you learn nothing about the defenders; false = a lost battle still shows who beat you. */
-const FOG_OF_WAR = false;
+const FOG_OF_WAR = true;
 /** Earlier waves that were sent home from a village less than this many real ms before it fell stay there as support. */
 const GARRISON_WINDOW_MS = 30_000;
 /** true = when a village falls, the armies of your earlier waves that just left it stay as its garrison; false = only the wave that took it stays. */
@@ -384,6 +352,7 @@ export const useGame = create<GameState>()(
       stats: {},
       worldClock: { age: 0, at: Date.now() },
       newGame: (o) => {
+        if (!useGame.persist.hasHydrated()) return;
         const speed = [1, 10, 60, 600].includes(o.speed) ? o.speed : 60;
         const s = get();
         const fresh = freshGame({ ...o, speed });
@@ -598,21 +567,20 @@ export const useGame = create<GameState>()(
             v.resources[r] +
               Math.floor(UNITS[job.unit].cost[r] * job.count * CANCEL_REFUND),
           );
-        let cursor = index > 0 ? v.recruitQueue[index - 1].finishesAt : now;
+        const building = UNITS[job.unit].trainedAt;
+        let cursor = now; // where the next order of this building starts
         v.recruitQueue = v.recruitQueue
-          .filter((_, i) => i !== index)
-          .map((j, i) =>
-            i < index
-              ? j
-              : {
-                  ...j,
-                  finishesAt: (cursor +=
-                    recruitTimeMs(
-                      j.unit,
-                      v.buildings[UNITS[j.unit].trainedAt],
-                    ) * j.count),
-                },
-          );
+          .map((j, i) => ({ j, i }))
+          .filter(({ i }) => i !== index)
+          .map(({ j, i }) => {
+            if (UNITS[j.unit].trainedAt !== building) return j; // other buildings are not affected
+            if (i < index) {
+              cursor = j.finishesAt; // an earlier order of this building keeps its time
+              return j;
+            }
+            cursor += recruitTimeMs(j.unit, v.buildings[building]) * j.count; // the ones behind it move up
+            return { ...j, finishesAt: cursor };
+          });
         set({ villages: { ...s.villages, [v.id]: v } });
       },
 
@@ -1023,6 +991,7 @@ export const useGame = create<GameState>()(
 
       /** Called ~4x/sec. Only resolves due commands; villages settle lazily on demand. */
       tick: () => {
+        if (!useGame.persist.hasHydrated()) return;
         const now = Date.now();
         if (get().rallies.some((r) => r.startsAt <= now))
           get().launchRallies(now); // a rally whose timer ended leaves now
@@ -1082,9 +1051,16 @@ export const useGame = create<GameState>()(
           villages: { ...s.villages, ...rv.villages },
           commands: baseEverything,
         });
-        const everything = def.commands.length
+        const everything0 = def.commands.length
           ? [...baseEverything, ...def.commands]
           : baseEverything;
+        let everything = everything0;
+        if (new Set(everything0.map((c) => c.id)).size !== everything0.length) {
+          const seen = new Set<string>(); // two marches with the same id: keep the first
+          everything = everything0.filter((c) =>
+            seen.has(c.id) ? false : (seen.add(c.id), true),
+          );
+        }
         const rvVillages = Object.keys(def.villages).length
           ? { ...rv.villages, ...def.villages }
           : rv.villages;
@@ -2157,7 +2133,7 @@ export const useGame = create<GameState>()(
     }),
     {
       name: SAVE_KEY,
-      storage: createJSONStorage(() => lazyStorage),
+      storage: idbStorage,
       version: SAVE_VERSION,
       onRehydrateStorage: () => (state) => {
         // restore the saved game speed and the world's clock

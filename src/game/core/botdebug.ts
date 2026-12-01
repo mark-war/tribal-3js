@@ -14,7 +14,7 @@ import { botVillages, nemesisClan, type Clan } from "./world";
 import type { Option, TurnCtx } from "./botbrain";
 import type { Village } from "./types";
 
-export const BOT_DEBUG = true;
+export const BOT_DEBUG = false; // set to true to get the console report again
 const DEBUG_MIN_VILLAGES = 10;
 const last = new Map<string, number>();
 let bigBot: string | null = null; // follow one big bot, so the lines can be compared over time

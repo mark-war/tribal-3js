@@ -150,12 +150,54 @@ function accrue(v: Village, to: number) {
 }
 
 /**
+ * A copy of a village that can be changed without touching the original. structuredClone did the same job, several times slower, and
+ * a bot turn copies dozens of villages. Every nested object a village has is copied here by hand: if a village ever gets a NEW
+ * nested field, add it below (a warning in the console tells you when one is missed).
+ */
+const COPIED = new Set([
+  "resources",
+  "buildings",
+  "units",
+  "buildQueue",
+  "recruitQueue",
+  "stationed",
+  "goal",
+]);
+let warnedField = false;
+export function cloneVillage(src: Village): Village {
+  const v: Village = { ...src };
+  v.resources = { ...src.resources };
+  v.buildings = { ...src.buildings };
+  v.units = { ...src.units };
+  v.buildQueue = src.buildQueue.map((j) => ({ ...j }));
+  v.recruitQueue = src.recruitQueue.map((j) => ({ ...j }));
+  if (src.stationed) {
+    const st: Record<string, Units> = {};
+    for (const k in src.stationed) st[k] = { ...src.stationed[k] };
+    v.stationed = st;
+  }
+  if (src.goal) v.goal = { ...src.goal };
+  if (!warnedField)
+    for (const k in src) {
+      const x = (src as unknown as Record<string, unknown>)[k];
+      if (x && typeof x === "object" && !COPIED.has(k)) {
+        warnedField = true;
+        console.warn(
+          `[cloneVillage] the village field "${k}" is an object that is shared, not copied: add it to cloneVillage in economy.ts`,
+        );
+        break;
+      }
+    }
+  return v;
+}
+
+/**
  * LAZY SETTLEMENT — the key scalability trick (same idea as the original game).
  * Villages are not simulated per tick; we fast-forward them to `now` only when
  * touched, replaying finished queue items in order so production stays exact.
  */
 export function settle(src: Village, now: number): Village {
-  const v = structuredClone(src);
+  const v = cloneVillage(src);
   const events = [
     ...v.buildQueue.map((j) => ({
       t: j.finishesAt,
@@ -250,7 +292,16 @@ export function tryRecruit(
   };
   if (!canAfford(v.resources, cost)) return null;
   pay(v, cost);
-  const start = v.recruitQueue.at(-1)?.finishesAt ?? now;
+  // Every training building has its OWN queue and they run side by side, as in the original game: the Barracks trains infantry,
+  // the Stable cavalry, the Workshop siege engines, the Academy nobles, the Statue the Paladin. A new order waits only for the
+  // orders of the same building.
+  const building = UNITS[unit].trainedAt;
+  const start = Math.max(
+    now,
+    ...v.recruitQueue
+      .filter((j) => UNITS[j.unit].trainedAt === building)
+      .map((j) => j.finishesAt),
+  );
   v.recruitQueue.push({
     unit,
     count,

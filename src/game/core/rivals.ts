@@ -74,7 +74,8 @@ export const protectionLeftHours = (ageHours: number, points: number) =>
   points >= PROTECT_POINTS ? 0 : Math.max(0, PROTECT_HOURS - ageHours);
 /** Every bot village keeps at least this many scouts. They are the first thing a village retrains: a bot with no scouts cannot look at anything, so it never attacks or conquers anything. */
 const SCOUT_FLOOR = 10;
-const GROW_EVERY_MS = 20_000; // real ms between two training updates of a rival village
+/** Real ms between two visits to a rival village (building and training). It follows the game speed: 20 s at ×60, 3 s at ×400 and above. It used to be a flat 20 s, which made the bots ten times slower relative to the game clock at ×600. */
+const growEveryMs = () => Math.max(3_000, (20_000 * 60) / SPEED);
 export const MAX_CATCHUP = 2; // safety bound on raids launched in one step
 export const respawnMs = () => (6 * HOUR) / SPEED; // a wiped-out bot starts again 6 game hours later
 const MAX_RANGE = 90;
@@ -94,6 +95,26 @@ const BUILD_CAP: Partial<Record<BuildingId, number>> = {
   wall: 15,
 };
 // fields: rivals do not raid from further away
+
+const clock = () =>
+  typeof performance !== "undefined" ? performance.now() : Date.now();
+
+/**
+ * Turn this on to see where the time goes: every 10 real seconds the console shows how long the bots' building and training took,
+ * how long their turns took, how many turns ran, and how many villages the world holds. Paste that line when something is slow.
+ */
+const PROFILE = false;
+const prof = { grow: 0, growN: 0, bots: 0, turns: 0, steps: 0, at: 0 };
+const profileLine = (now: number, villages: number) => {
+  if (!PROFILE) return;
+  prof.steps++;
+  if (now - prof.at < 10_000) return;
+  console.log(
+    `[bots] ${prof.steps} steps in the last ${Math.round((now - prof.at) / 1000)} s: villages grown ${prof.growN} (${prof.grow.toFixed(0)} ms), bot turns ${prof.turns} (${prof.bots.toFixed(0)} ms, ${(prof.bots / Math.max(1, prof.turns)).toFixed(1)} ms each), ${villages} villages in the world`,
+  );
+  prof.grow = prof.growN = prof.bots = prof.turns = prof.steps = 0;
+  prof.at = now;
+};
 
 const h01 = (s: string) => {
   // deterministic "random" from a string
@@ -134,7 +155,7 @@ export function growRival(
   bornAge = 0,
 ): Village | null {
   const info = rivalInfo(src.owner);
-  if (!info || now - src.updatedAt < GROW_EVERY_MS) return null;
+  if (!info || now - src.updatedAt < growEveryMs()) return null;
   const bot = CLANS.find((k) => k.name === src.owner)!;
   let v = settle(normalizeVillage(src), now); // production and finished orders
   // what it WANTS is always a little more than a typical player has by now; what it GETS is limited by resources and time
@@ -176,7 +197,12 @@ export function growRival(
     next && army >= econ * 0.8
       ? buildCost(next, v.buildings[next] + queued(next) + 1)
       : { wood: 0, clay: 0, iron: 0 };
-  if (v.recruitQueue.length === 0) {
+  {
+    // one order per training building at a time (each building has its own queue, as for you)
+    const busy = (u: UnitId) =>
+      v.recruitQueue.some(
+        (j) => UNITS[j.unit].trainedAt === UNITS[u].trainedAt,
+      );
     const goalOf = (u: UnitId) =>
       u === "scout" ? Math.max(plan.units.scout, SCOUT_FLOOR) : plan.units[u];
     const deficit = (u: UnitId) => goalOf(u) - v.units[u];
@@ -187,6 +213,7 @@ export function growRival(
       (x, y) => weight(y) - weight(x),
     );
     for (const u of wants) {
+      if (busy(u)) continue; // that building is already training
       const afford = Math.min(
         ...RES.map((r) =>
           Math.floor(
@@ -197,10 +224,7 @@ export function growRival(
       const n = Math.min(deficit(u), 10, afford);
       if (n < 1) continue;
       const trained = tryRecruit(v, u, n, now); // time, cost and the farm limit all apply
-      if (trained) {
-        v = trained;
-        break;
-      }
+      if (trained) v = trained; // and on to the next building: the Barracks, Stable and Workshop work in parallel
     }
   }
   v.goal = { ...plan.units };
@@ -212,7 +236,7 @@ export function growRival(
  * attacked keeps its losses but wins its troops back (and its buildings catch up) toward what it would naturally be by now.
  */
 export function growNeutral(src: Village, now: number): Village | null {
-  if (src.owner !== null || now - src.updatedAt < GROW_EVERY_MS) return null;
+  if (src.owner !== null || now - src.updatedAt < growEveryMs()) return null;
   const natural = villageAt(src.x, src.y, now);
   if (!natural || natural.owner !== null) return null;
   const hours = ((now - src.updatedAt) * SPEED) / HOUR;
@@ -275,9 +299,13 @@ export function stepRivals(a: {
     const vs = Object.values(a.villages);
     const n = vs.length;
     let cur = n ? (out._world?.growCursor ?? 0) % n : 0;
-    let budget = 12;
+    // a time budget instead of a village count: about 6 ms per step at ×60, more at higher speeds (the bots have ten times more to do per
+    // real second at ×600). Whatever is not reached this step is reached on the next ones: the cursor keeps rotating.
+    const g0 = clock();
+    const growBudgetMs = 6 * Math.min(4, Math.max(1, SPEED / 60));
+    let grown = 0;
     let scanned = 0;
-    while (scanned < n && budget > 0) {
+    while (scanned < n && grown < 400 && clock() - g0 < growBudgetMs) {
       const v = vs[cur];
       const g =
         growRival(
@@ -287,10 +315,14 @@ export function stepRivals(a: {
         ) ?? growNeutral(v, a.now);
       if (g) {
         changed[g.id] = g;
-        budget--;
+        grown++;
       }
       cur = (cur + 1) % n;
       scanned++;
+    }
+    if (PROFILE) {
+      prof.grow += clock() - g0;
+      prof.growN += grown;
     }
     if (n)
       out._world = {
@@ -412,22 +444,19 @@ export function stepRivals(a: {
     }
   }
 
-  // ---- a bot takes its turn: ONE at a time, every few hundred ms (a burst of 8-20 turns in one tick froze the game for half a second) ----
-  if (a.now >= (out._world?.nextBotAt ?? 0)) {
-    out._world = {
-      ...(out._world ?? W0),
-      nextBotAt:
-        a.now +
-        [600, 500, 400, 300][
-          Math.max(0, Math.min(3, Math.round(a.aggression ?? 1)))
-        ],
-    };
+  // ---- the bots take their turns ----
+  // Every step the due bots go one after another until a time budget is used (about 4 to 8 ms at ×60, more at higher speeds), so a heavy
+  // world never freezes the game and a fast one still gets all its turns. It used to be ONE bot per 300-600 ms whatever the speed, which
+  // at ×600 (a bot is due every few real seconds) left most bots waiting far behind the game clock.
+  {
+    const level = Math.max(0, Math.min(3, Math.round(a.aggression ?? 1)));
+    const budgetMs = [4, 5, 6, 8][level] * Math.min(4, Math.max(1, SPEED / 60));
     const held: Record<string, number> = {};
     for (const b of BOTS) held[b.id] = out[b.id]?.held ?? 0;
     const first = (b: { id: string }) =>
       a.startedAt + ((6 + 10 * h01(b.id)) * HOUR) / SPEED;
     const urgency = (b: { id: string }) => (out[b.id]?.followUp ? -1 : 1);
-    const bot = BOTS.filter(
+    const due = BOTS.filter(
       (b) =>
         out[b.id]?.respawnAt === undefined &&
         a.now >= (out[b.id]?.nextActAt ?? first(b)),
@@ -435,8 +464,12 @@ export function stepRivals(a: {
       (p, q) =>
         urgency(p) - urgency(q) ||
         (out[p.id]?.nextActAt ?? first(p)) - (out[q.id]?.nextActAt ?? first(q)),
-    )[0]; // a bot whose scouts are back goes first, while its report is fresh
-    if (bot) {
+    ); // a bot whose scouts are back goes first, while its report is fresh
+    const t0 = clock();
+    let turns = 0;
+    for (const bot of due) {
+      if (turns >= 40 || (turns > 0 && clock() - t0 >= budgetMs)) break;
+      turns++;
       const r = botTurn(bot, {
         now: a.now,
         world,
@@ -457,6 +490,7 @@ export function stepRivals(a: {
       bumps.push(...r.bumps);
       acted.push(bot.id);
       alerts.push(...r.alerts);
+      held[bot.id] = (held[bot.id] ?? 0) + r.held;
       const prev = out[bot.id] ?? { ...W0, nextRaidAt: a.now };
       const looked = r.commands.filter((c) => c.kind === "scout"); // a bot that sent scouts acts again when they are back, while the report is fresh
       const ready = Math.max(
@@ -477,6 +511,11 @@ export function stepRivals(a: {
           ready > 0 ? Math.min(normal, ready + HOUR / SPEED / 2) : normal,
       };
     }
+    if (PROFILE) {
+      prof.bots += clock() - t0;
+      prof.turns += turns;
+    }
   }
+  if (PROFILE) profileLine(a.now, Object.keys(world).length);
   return done();
 }
